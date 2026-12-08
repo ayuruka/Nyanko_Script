@@ -245,6 +245,8 @@ local function findCharData()
         {flag = 2,  name = "C_HEAP"},     -- gg.REGION_C_HEAP
     };
 
+    local candidates = {};
+
     for _, rInfo in ipairs(regionFlags) do
         gg.clearResults();
         gg.setRanges(rInfo.flag);
@@ -252,13 +254,13 @@ local function findCharData()
             gg.searchNumber("1;1;1;1;1;1;1;1;1::40", gg.TYPE_DWORD);
         end);
         if searchOk and gg.getResultsCount() > 0 then
-            local count = math.min(gg.getResultsCount(), 100);
+            local count = math.min(gg.getResultsCount(), 200);
             local results = gg.getResults(count);
             for _, hit in ipairs(results) do
                 local addr = hit.address;
-                -- 広範囲（100スロット）を読んで検証
+                -- 広範囲（200スロット）を読んで検証
                 local check = {};
-                for i = -10, 89 do
+                for i = -10, 189 do
                     check[#check + 1] = {address = addr + i * 4, flags = gg.TYPE_DWORD};
                 end
                 local readOk, vals = pcall(function() return gg.getValues(check); end);
@@ -269,10 +271,11 @@ local function findCharData()
                         if v.value == 1 then o1 = o1 + 1; end
                         if v.value == 0 then z0 = z0 + 1; end
                     end
-                    -- キャラデータ: 100スロット中90以上が0/1、かつ混在
-                    if v01 >= 70 and o1 >= 5 and z0 >= 10 then
+                    -- キャラデータ: 200スロット中150以上が0/1、十分な混在
+                    if v01 >= 150 and o1 >= 10 and z0 >= 20 then
+                        -- 配列先頭を探す
                         local startAddr = addr;
-                        for back = 1, 300 do
+                        for back = 1, 500 do
                             local pc = {{address = addr - back * 4, flags = gg.TYPE_DWORD}};
                             local pOk, pVals = pcall(function() return gg.getValues(pc); end);
                             if pOk and pVals and (pVals[1].value == 0 or pVals[1].value == 1) then
@@ -282,8 +285,51 @@ local function findCharData()
                                 break;
                             end
                         end
-                        gg.clearResults();
-                        return startAddr, nil, "scan ("..rInfo.name..")";
+                        -- 配列の長さを計測
+                        local arrayLen = 0;
+                        for fwd = 0, 1500 do
+                            local fc = {{address = startAddr + fwd * 4, flags = gg.TYPE_DWORD}};
+                            local fOk, fVals = pcall(function() return gg.getValues(fc); end);
+                            if fOk and fVals and (fVals[1].value == 0 or fVals[1].value == 1) then
+                                arrayLen = fwd + 1;
+                            else
+                                break;
+                            end
+                        end
+                        -- 重複チェック（近いアドレスはスキップ）
+                        local isDup = false;
+                        for _, c in ipairs(candidates) do
+                            if math.abs(startAddr - c.addr) < 400 then
+                                isDup = true; break;
+                            end
+                        end
+                        if not isDup and arrayLen >= 100 then
+                            -- 先頭20個の値をサンプル
+                            local sample = {};
+                            for i = 0, 19 do
+                                sample[#sample + 1] = {address = startAddr + i * 4, flags = gg.TYPE_DWORD};
+                            end
+                            local sOk, sVals = pcall(function() return gg.getValues(sample); end);
+                            local sampleStr = "";
+                            local firstNineOnes = 0;
+                            if sOk and sVals then
+                                for j, sv in ipairs(sVals) do
+                                    sampleStr = sampleStr..sv.value;
+                                    if j < #sVals then sampleStr = sampleStr..","; end
+                                    if j <= 9 and sv.value == 1 then firstNineOnes = firstNineOnes + 1; end
+                                end
+                            end
+                            candidates[#candidates + 1] = {
+                                addr = startAddr,
+                                len = arrayLen,
+                                ones = o1,
+                                zeros = z0,
+                                region = rInfo.name,
+                                sample = sampleStr,
+                                firstNineOnes = firstNineOnes,
+                                score = arrayLen + firstNineOnes * 100 + o1,
+                            };
+                        end
                     end
                 end
             end
@@ -291,20 +337,17 @@ local function findCharData()
         gg.clearResults();
     end
 
+    -- スコア順にソート（配列長＋先頭の1の数で評価）
+    table.sort(candidates, function(a, b) return a.score > b.score; end);
+
+    if #candidates > 0 then
+        return candidates, nil, "scan_multi";
+    end
+
     return nil, "キャラデータが見つかりません\n試したライブラリ: "..table.concat(libNames, ", ");
 end
 
-local function unlockAllCats()
-    gg.toast("キャラデータを検索中...");
-    local charAddr, errMsg, foundOffs = findCharData();
-    if not charAddr then
-        gg.alert("全キャラ解放に失敗しました\n\n"..tostring(errMsg)..
-            "\n\n対処法:\n・にゃんこ大戦争のホーム画面で実行\n・ゲームを再起動してから再試行");
-        return false;
-    end
-
-    local offsStr = type(foundOffs) == "number" and hexStr(foundOffs) or tostring(foundOffs);
-
+local function tryUnlockAt(charAddr, offsStr)
     -- キャラ数 (にゃんこ大戦争は約750キャラ)
     local NUM_CATS = 750;
 
@@ -326,19 +369,26 @@ local function unlockAllCats()
         if v.value >= 1 then unlocked = unlocked + 1; end
     end
 
+    -- 先頭20個表示
+    local preview = "";
+    for i = 1, math.min(20, #allVals) do
+        preview = preview..allVals[i].value;
+        if i < 20 then preview = preview..","; end
+    end
+
     -- 確認ダイアログ
     local confirm = gg.alert(
         "キャラデータを発見\n\n"..
         "アドレス: "..("0x%X"):format(charAddr & 0xFFFFFFFF).."\n"..
         "方法: "..offsStr.."\n"..
         "解放済み: "..unlocked.." / "..NUM_CATS.."\n"..
-        "未解放: "..locked.." / "..NUM_CATS.."\n\n"..
+        "未解放: "..locked.." / "..NUM_CATS.."\n"..
+        "先頭20: ["..preview.."]\n\n"..
         "全キャラを解放しますか？\n"..
         "（バトル中は実行しないでください）",
         "解放する", "キャンセル"
     );
     if confirm ~= 1 then
-        gg.toast("キャンセルしました");
         return false;
     end
 
@@ -361,7 +411,21 @@ local function unlockAllCats()
 
     local writeOk, writeErr = pcall(function() gg.setValues(setVals); end);
     if writeOk then
+        -- 書き込み後に検証
+        local verifyAll = {};
+        for i = 0, 9 do
+            verifyAll[#verifyAll + 1] = {address = charAddr + i * 4, flags = gg.TYPE_DWORD};
+        end
+        local vOk, vVals = pcall(function() return gg.getValues(verifyAll); end);
+        local verifyStr = "";
+        if vOk and vVals then
+            for i, vv in ipairs(vVals) do
+                verifyStr = verifyStr..vv.value;
+                if i < #vVals then verifyStr = verifyStr..","; end
+            end
+        end
         gg.alert(#setVals.." キャラを解放しました！\n\n"..
+            "書き込み後の先頭10: ["..verifyStr.."]\n\n"..
             "※ホーム画面に戻ってから\n　キャラ一覧を確認してください\n"..
             "※バトルに入ると反映されます");
         return true;
@@ -371,6 +435,56 @@ local function unlockAllCats()
     end
 end
 
+local function unlockAllCats()
+    gg.toast("キャラデータを検索中...");
+    local result, errMsg, method = findCharData();
+
+    if not result then
+        gg.alert("全キャラ解放に失敗しました\n\n"..tostring(errMsg)..
+            "\n\n対処法:\n・にゃんこ大戦争のホーム画面で実行\n・ゲームを再起動してから再試行");
+        return false;
+    end
+
+    -- 方法A/既知オフセットの場合（単一アドレス）
+    if type(result) == "number" then
+        return tryUnlockAt(result, tostring(method));
+    end
+
+    -- 方法B: 複数候補の場合
+    if type(result) == "table" and #result > 0 then
+        -- 候補一覧を表示
+        local listStr = "キャラデータ候補: "..#result.."件\n\n";
+        local maxShow = math.min(#result, 5);
+        for i = 1, maxShow do
+            local c = result[i];
+            listStr = listStr..i..") "..("0x%X"):format(c.addr & 0xFFFFFFFF)..
+                " 長さ:"..c.len.." ("..c.region..")\n"..
+                "   先頭: ["..c.sample.."]\n"..
+                "   1数:"..c.ones.." 0数:"..c.zeros.."\n\n";
+        end
+        listStr = listStr.."候補を順番に試しますか？";
+
+        local tryConfirm = gg.alert(listStr, "試す", "キャンセル");
+        if tryConfirm ~= 1 then
+            gg.toast("キャンセルしました");
+            return false;
+        end
+
+        -- 各候補を順番に試す
+        for i = 1, maxShow do
+            local c = result[i];
+            local desc = "候補"..i.."/"..maxShow.." ("..c.region..", len="..c.len..")";
+            local ok = tryUnlockAt(c.addr, desc);
+            if ok then return true; end
+        end
+        gg.toast("全候補を試しました");
+        return false;
+    end
+
+    gg.alert("予期しない結果です");
+    return false;
+end
+
 --[[キャラ診断モード]]
 local function diagnoseChars()
     local log = "=== キャラ解放 診断結果 ===\n\n";
@@ -378,74 +492,77 @@ local function diagnoseChars()
     -- 全ライブラリ名を試す
     local ranges, libInfo = findLibRanges();
     if not ranges or #ranges == 0 then
-        -- 見つからなかった場合、全ライブラリの検索結果を表示
         log = log.."ライブラリが見つかりません\n試したライブラリ:\n";
         for _, libName in ipairs(libNames) do
             local r = gg.getRangesList(libName);
             log = log.."  "..libName..": "..(r and #r or 0).."件\n";
         end
-        log = log.."\n-- 全リージョンからのパターン検索を試みます --\n";
-        local charAddr, errMsg, method = findCharData();
-        if charAddr then
-            log = log.."発見！ アドレス: "..("0x%X"):format(charAddr & 0xFFFFFFFF).."\n方法: "..tostring(method).."\n";
-        else
-            log = log.."見つかりませんでした\n"..tostring(errMsg).."\n";
+    else
+        log = log.."ライブラリ: "..libInfo.."\nリージョン数: "..#ranges.."\n";
+        for i, r in ipairs(ranges) do
+            log = log.."  ["..i.."]: "..("0x%X"):format(r.start & 0xFFFFFFFF)..
+                " - "..("0x%X"):format(r["end"] & 0xFFFFFFFF)..
+                " ("..math.floor((r["end"] - r.start) / 1024).."KB)\n";
+        end
+    end
+
+    log = log.."\n-- パターン検索結果 --\n";
+    local result, errMsg, method = findCharData();
+
+    if not result then
+        log = log.."見つかりませんでした\n"..tostring(errMsg).."\n";
+        gg.alert(log);
+        return;
+    end
+
+    -- 方法A: 単一アドレス
+    if type(result) == "number" then
+        log = log.."方法A: "..tostring(method).."\n";
+        log = log.."アドレス: "..("0x%X"):format(result & 0xFFFFFFFF).."\n";
+        local check = {};
+        for i = 0, 19 do
+            check[#check + 1] = {address = result + i * 4, flags = gg.TYPE_DWORD};
+        end
+        local ok, vals = pcall(function() return gg.getValues(check); end);
+        if ok and vals then
+            local s = "";
+            for j, v in ipairs(vals) do
+                s = s..v.value;
+                if j < #vals then s = s..","; end
+            end
+            log = log.."先頭20: ["..s.."]\n";
         end
         gg.alert(log);
         return;
     end
 
-    log = log.."ライブラリ: "..libInfo.."\nリージョン数: "..#ranges.."\n";
-    local bssCount = 0;
-    for _, r in ipairs(ranges) do
-        bssCount = bssCount + 1;
-        log = log.."  ["..bssCount.."]: "..("0x%X"):format(r.start & 0xFFFFFFFF)..
-            " - "..("0x%X"):format(r["end"] & 0xFFFFFFFF)..
-            " state="..tostring(r.state)..
-            " ("..math.floor((r["end"] - r.start) / 1024).."KB)\n";
-    end
-    log = log.."\n";
+    -- 方法B: 複数候補
+    if type(result) == "table" then
+        log = log.."方法B: パターンスキャン\n";
+        log = log.."候補数: "..#result.."\n\n";
 
-    -- 各オフセットをテスト
-    local bssStart = ranges[1].start;
-    log = log.."先頭: "..("0x%X"):format(bssStart & 0xFFFFFFFF).."\n\n";
-    log = log.."--- オフセットテスト ---\n";
-    for _, offs in ipairs(charOffsets) do
-        local addr = bssStart + offs;
-        local inRange = false;
-        for _, r in ipairs(ranges) do
-            if addr >= r.start and addr + 80 < r["end"] then
-                inRange = true; break;
-            end
+        local maxShow = math.min(#result, 8);
+        for i = 1, maxShow do
+            local c = result[i];
+            log = log..i..") "..("0x%X"):format(c.addr & 0xFFFFFFFF)..
+                " ("..c.region..")\n"..
+                "   配列長: "..c.len..
+                " | 1数: "..c.ones..
+                " | 0数: "..c.zeros..
+                " | スコア: "..c.score.."\n"..
+                "   先頭9=1: "..(c.firstNineOnes and "YES" or "NO").."\n"..
+                "   先頭: ["..c.sample.."]\n\n";
         end
-        if inRange then
-            local check = {};
-            for i = 0, 19 do
-                check[#check + 1] = {address = addr + i * 4, flags = gg.TYPE_DWORD};
-            end
-            local readOk, vals = pcall(function() return gg.getValues(check); end);
-            if readOk and vals then
-                local valid01 = 0;
-                local ones = 0;
-                local sample = "";
-                for j, v in ipairs(vals) do
-                    if v.value == 0 or v.value == 1 then valid01 = valid01 + 1; end
-                    if v.value == 1 then ones = ones + 1; end
-                    if j <= 10 then
-                        sample = sample..v.value..",";
-                    end
-                end
-                local status = "";
-                if valid01 >= 14 and ones >= 2 then
-                    status = " [候補]";
-                end
-                log = log..hexStr(offs)..": 0/1率="..valid01.."/20"..
-                    " 1数="..ones..status.."\n  ["..sample.."...]\n";
-            end
+
+        if #result > maxShow then
+            log = log.."(他 "..(#result - maxShow).." 件省略)\n";
         end
+
+        gg.alert(log);
+        return;
     end
 
-    gg.alert(log);
+    gg.alert(log.."予期しない結果です");
 end
 
 --[[メニュー]]
