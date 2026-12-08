@@ -271,8 +271,8 @@ local function findCharData()
                         if v.value == 1 then o1 = o1 + 1; end
                         if v.value == 0 then z0 = z0 + 1; end
                     end
-                    -- キャラデータ: 200スロット中150以上が0/1、十分な混在
-                    if v01 >= 150 and o1 >= 10 and z0 >= 20 then
+                    -- キャラデータ: 200スロット中100以上が0/1、十分な混在
+                    if v01 >= 100 and o1 >= 5 and z0 >= 5 then
                         -- 配列先頭を探す
                         local startAddr = addr;
                         for back = 1, 500 do
@@ -303,7 +303,7 @@ local function findCharData()
                                 isDup = true; break;
                             end
                         end
-                        if not isDup and arrayLen >= 100 then
+                        if not isDup and arrayLen >= 30 then
                             -- 先頭20個の値をサンプル
                             local sample = {};
                             for i = 0, 19 do
@@ -344,7 +344,16 @@ local function findCharData()
         return candidates, nil, "scan_multi";
     end
 
-    return nil, "キャラデータが見つかりません\n試したライブラリ: "..table.concat(libNames, ", ");
+    -- 候補が0の場合、検索ヒット数を返す
+    local debugInfo = "キャラデータが見つかりません\n試したライブラリ: "..table.concat(libNames, ", ").."\n\n検索ヒット数:\n";
+    for _, rInfo in ipairs(regionFlags) do
+        gg.clearResults();
+        gg.setRanges(rInfo.flag);
+        pcall(function() gg.searchNumber("1;1;1;1;1;1;1;1;1::40", gg.TYPE_DWORD); end);
+        debugInfo = debugInfo..rInfo.name..": "..gg.getResultsCount().."件\n";
+        gg.clearResults();
+    end
+    return nil, debugInfo;
 end
 
 local function tryUnlockAt(charAddr, offsStr)
