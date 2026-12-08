@@ -53,99 +53,193 @@ if not base or not ns then
     os.exit();
 end
 
---[[メニュー (組み込み版)]]
+--[[オフセット探索でネコ缶/XPを検索する関数]]
+local catcanOffsets = {-0x128, -0x200, -0x300, -0x100, -0x150, -0x180, -0x250, -0x280, -0x350, -0x400, -0x80, -0x50, 0x0};
+local xpOffsets = {0x54, 0x200, 0x100, 0x150, 0x250, 0x300, 0x50, 0x0, -0x50, -0x100};
+
+local function hexStr(val)
+    if val < 0 then
+        return "-0x"..("%X"):format(-val);
+    end
+    return "0x"..("%X"):format(val);
+end
+
+local function trySearchCatcan(maxVal)
+    maxVal = maxVal or 58999;
+    for _, offs in ipairs(catcanOffsets) do
+        gg.clearResults();
+        local searchOk = pcall(function()
+            ns.searchValues(2, base, offs, maxVal);
+        end);
+        if searchOk and gg.getResultsCount() >= 2 then
+            local res = gg.getResults(2);
+            local decOk, decVal = pcall(function() return ns.decrypt(res); end);
+            if decOk and type(decVal) == "number" and decVal >= 0 and decVal <= maxVal then
+                return res, offs, decVal;
+            end
+        end
+    end
+    return nil, nil, nil;
+end
+
+local function trySearchXP(maxVal)
+    maxVal = maxVal or 999999999;
+    for _, offs in ipairs(xpOffsets) do
+        gg.clearResults();
+        local searchOk = pcall(function()
+            ns.searchValues(4, base, offs, maxVal);
+        end);
+        if searchOk and gg.getResultsCount() >= 2 then
+            local res = gg.getResults(2);
+            local decOk, decVal = pcall(function() return ns.decrypt(res); end);
+            if decOk and type(decVal) == "number" and decVal >= 0 and decVal <= maxVal then
+                return res, offs, decVal;
+            end
+        end
+    end
+    return nil, nil, nil;
+end
+
+--[[メニュー]]
 function Main()
     local mp = gg.multiChoice({
         "ネコ缶 (58000に変更)",
         "XP (2億に変更)",
         "ネコ缶 (カスタム値)",
         "XP (カスタム値)",
+        "診断モード (オフセット探索)",
         "終了"
     }, nil, "にゃんこ大戦争 v3.1");
     if not mp then return false; end
 
-    -- ネコ缶 (固定値)
     if mp[1] then
-        gg.clearResults();
-        local ok, err = pcall(function()
-            ns.searchValues(2, base, -0x128, 58999);
-            local res = gg.getResults(2);
-            if #res < 2 then
-                gg.toast("ネコ缶が見つかりません。ホーム画面で実行してください");
-                return;
+        local res, offs, curVal = trySearchCatcan(58999);
+        if res then
+            local saveOk, saveErr = pcall(function() ns.saveValues(58000, res); end);
+            if saveOk then
+                gg.toast("ネコ缶: "..curVal.." → 58000 (offset: "..hexStr(offs)..")");
+            else
+                gg.toast("書き込みエラー: "..tostring(saveErr));
             end
-            ns.saveValues(58000, res);
-            gg.toast("ネコ缶 → 58000 成功");
-        end);
-        if not ok then gg.toast("ネコ缶エラー: "..tostring(err)); end
+        else
+            gg.alert("ネコ缶が見つかりません。\n・ホーム画面で実行してください\n・「診断モード」で状況を確認できます");
+        end
     end
 
-    -- XP (固定値)
     if mp[2] then
-        gg.clearResults();
-        local ok, err = pcall(function()
-            ns.searchValues(4, base, 0x54, 999999999);
-            local res = gg.getResults(2);
-            if #res < 2 then
-                gg.toast("XPが見つかりません。ホーム画面で実行してください");
-                return;
+        local res, offs, curVal = trySearchXP(999999999);
+        if res then
+            local saveOk, saveErr = pcall(function() ns.saveValues(200000000, res); end);
+            if saveOk then
+                gg.toast("XP: "..curVal.." → 200000000 (offset: "..hexStr(offs)..")");
+            else
+                gg.toast("書き込みエラー: "..tostring(saveErr));
             end
-            ns.saveValues(200000000, res);
-            gg.toast("XP → 200000000 成功");
-        end);
-        if not ok then gg.toast("XPエラー: "..tostring(err)); end
+        else
+            gg.alert("XPが見つかりません。\n・ホーム画面で実行してください\n・「診断モード」で状況を確認できます");
+        end
     end
 
-    -- ネコ缶 (カスタム値)
     if mp[3] then
         local input = gg.prompt({"ネコ缶の値を入力 (0~58999):"}, {58000}, {"number"});
         if input then
             local val = tonumber(input[1]);
             if val and val >= 0 and val <= 58999 then
-                gg.clearResults();
-                local ok, err = pcall(function()
-                    ns.searchValues(2, base, -0x128, 58999);
-                    local res = gg.getResults(2);
-                    if #res < 2 then
-                        gg.toast("ネコ缶が見つかりません");
-                        return;
+                local res, offs, curVal = trySearchCatcan(58999);
+                if res then
+                    local saveOk, saveErr = pcall(function() ns.saveValues(val, res); end);
+                    if saveOk then
+                        gg.toast("ネコ缶: "..curVal.." → "..val);
+                    else
+                        gg.toast("書き込みエラー: "..tostring(saveErr));
                     end
-                    ns.saveValues(val, res);
-                    gg.toast("ネコ缶 → "..val.." 成功");
-                end);
-                if not ok then gg.toast("ネコ缶エラー: "..tostring(err)); end
+                else
+                    gg.alert("ネコ缶が見つかりません");
+                end
             else
                 gg.toast("無効な値です (0~58999)");
             end
         end
     end
 
-    -- XP (カスタム値)
     if mp[4] then
         local input = gg.prompt({"XPの値を入力 (0~999999999):"}, {200000000}, {"number"});
         if input then
             local val = tonumber(input[1]);
             if val and val >= 0 and val <= 999999999 then
-                gg.clearResults();
-                local ok, err = pcall(function()
-                    ns.searchValues(4, base, 0x54, 999999999);
-                    local res = gg.getResults(2);
-                    if #res < 2 then
-                        gg.toast("XPが見つかりません");
-                        return;
+                local res, offs, curVal = trySearchXP(999999999);
+                if res then
+                    local saveOk, saveErr = pcall(function() ns.saveValues(val, res); end);
+                    if saveOk then
+                        gg.toast("XP: "..curVal.." → "..val);
+                    else
+                        gg.toast("書き込みエラー: "..tostring(saveErr));
                     end
-                    ns.saveValues(val, res);
-                    gg.toast("XP → "..val.." 成功");
-                end);
-                if not ok then gg.toast("XPエラー: "..tostring(err)); end
+                else
+                    gg.alert("XPが見つかりません");
+                end
             else
                 gg.toast("無効な値です (0~999999999)");
             end
         end
     end
 
-    -- 終了
+    -- 診断モード
     if mp[5] then
+        local log = "=== 診断結果 ===\n";
+        log = log.."Base: "..("0x%08X"):format(base & 0xFFFFFFFF).."\n";
+        log = log.."Value: "..baset.." ("..basex..")\n\n";
+
+        log = log.."--- ネコ缶 (cond=2) ---\n";
+        local catFound = false;
+        for _, offs in ipairs(catcanOffsets) do
+            gg.clearResults();
+            local searchOk, searchErr = pcall(function()
+                ns.searchValues(2, base, offs, 58999);
+            end);
+            local count = gg.getResultsCount();
+            if searchOk and count >= 2 then
+                local res = gg.getResults(2);
+                local decOk, decVal = pcall(function() return ns.decrypt(res); end);
+                if decOk and type(decVal) == "number" then
+                    log = log.."  "..hexStr(offs)..": "..count.."件, val="..decVal;
+                    if decVal >= 0 and decVal <= 58999 then
+                        log = log.." [OK]";
+                        catFound = true;
+                    end
+                    log = log.."\n";
+                end
+            end
+        end
+        if not catFound then log = log.."  有効なオフセットなし\n"; end
+
+        log = log.."\n--- XP (cond=4) ---\n";
+        local xpFound = false;
+        for _, offs in ipairs(xpOffsets) do
+            gg.clearResults();
+            local searchOk = pcall(function()
+                ns.searchValues(4, base, offs, 999999999);
+            end);
+            local count = gg.getResultsCount();
+            if searchOk and count >= 2 then
+                local res = gg.getResults(2);
+                local decOk, decVal = pcall(function() return ns.decrypt(res); end);
+                if decOk and type(decVal) == "number" then
+                    log = log.."  "..hexStr(offs)..": "..count.."件, val="..decVal;
+                    if decVal >= 0 and decVal <= 999999999 then
+                        log = log.." [OK]";
+                        xpFound = true;
+                    end
+                    log = log.."\n";
+                end
+            end
+        end
+        if not xpFound then log = log.."  有効なオフセットなし\n"; end
+
+        gg.alert(log);
+    end
+
+    if mp[6] then
         gg.clearResults();
         gg.setVisible(true);
         os.exit();
