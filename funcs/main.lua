@@ -56,6 +56,8 @@ end
 --[[オフセット探索でネコ缶/XPを検索する関数]]
 local catcanOffsets = {-0x128, -0x200, -0x300, -0x100, -0x150, -0x180, -0x250, -0x280, -0x350, -0x400, -0x80, -0x50, 0x0};
 local xpOffsets = {0x54, 0x200, 0x100, 0x150, 0x250, 0x300, 0x50, 0x0, -0x50, -0x100};
+local platTicketOffsets = {-0x128, -0x200, -0x100, -0x150, -0x180, -0x250, -0x300, 0x0, -0x50, -0x80, 0x50, 0x100, 0x150};
+local platTicketConds = {1, 3, 5, 6, "1:1", "2:1", "3:1"};
 
 local function hexStr(val)
     if val < 0 then
@@ -98,6 +100,26 @@ local function trySearchXP(maxVal)
         end
     end
     return nil, nil, nil;
+end
+
+local function trySearchPlatTicket(maxVal)
+    maxVal = maxVal or 999;
+    for _, cond in ipairs(platTicketConds) do
+        for _, offs in ipairs(platTicketOffsets) do
+            gg.clearResults();
+            local searchOk = pcall(function()
+                ns.searchValues(cond, base, offs, maxVal);
+            end);
+            if searchOk and gg.getResultsCount() >= 2 then
+                local res = gg.getResults(2);
+                local decOk, decVal = pcall(function() return ns.decrypt(res); end);
+                if decOk and type(decVal) == "number" and decVal >= 0 and decVal <= maxVal then
+                    return res, offs, decVal, cond;
+                end
+            end
+        end
+    end
+    return nil, nil, nil, nil;
 end
 
 --[[全キャラ解放]]
@@ -580,11 +602,13 @@ function Main()
         "XP (2億に変更)",
         "ネコ缶 (カスタム値)",
         "XP (カスタム値)",
+        "プラチケ (99枚に変更)",
+        "プラチケ (カスタム値)",
         "全キャラ解放",
-        "診断モード (ネコ缶/XP)",
+        "診断モード (ネコ缶/XP/プラチケ)",
         "診断モード (キャラ解放)",
         "終了"
-    }, nil, "にゃんこ大戦争 v3.2");
+    }, nil, "にゃんこ大戦争 v3.3");
     if not mp then return false; end
 
     if mp[1] then
@@ -659,13 +683,53 @@ function Main()
         end
     end
 
-    -- 全キャラ解放
+    -- プラチケ (99枚に変更)
     if mp[5] then
+        gg.toast("プラチケを検索中...");
+        local res, offs, curVal, cond = trySearchPlatTicket(999);
+        if res then
+            local saveOk, saveErr = pcall(function() ns.saveValues(99, res); end);
+            if saveOk then
+                gg.toast("プラチケ: "..curVal.." → 99 (cond="..tostring(cond)..", offset: "..hexStr(offs)..")");
+            else
+                gg.toast("書き込みエラー: "..tostring(saveErr));
+            end
+        else
+            gg.alert("プラチケが見つかりません。\n・ホーム画面で実行してください\n・「診断モード」で状況を確認できます\n\n※プラチケのcond値が不明のため\n　複数パターンを試しましたが\n　見つかりませんでした");
+        end
+    end
+
+    -- プラチケ (カスタム値)
+    if mp[6] then
+        local input = gg.prompt({"プラチケの枚数を入力 (0~999):"}, {99}, {"number"});
+        if input then
+            local val = tonumber(input[1]);
+            if val and val >= 0 and val <= 999 then
+                gg.toast("プラチケを検索中...");
+                local res, offs, curVal, cond = trySearchPlatTicket(999);
+                if res then
+                    local saveOk, saveErr = pcall(function() ns.saveValues(val, res); end);
+                    if saveOk then
+                        gg.toast("プラチケ: "..curVal.." → "..val);
+                    else
+                        gg.toast("書き込みエラー: "..tostring(saveErr));
+                    end
+                else
+                    gg.alert("プラチケが見つかりません");
+                end
+            else
+                gg.toast("無効な値です (0~999)");
+            end
+        end
+    end
+
+    -- 全キャラ解放
+    if mp[7] then
         unlockAllCats();
     end
 
-    -- 診断モード (ネコ缶/XP)
-    if mp[6] then
+    -- 診断モード (ネコ缶/XP/プラチケ)
+    if mp[8] then
         local log = "=== 診断結果 ===\n";
         log = log.."Base: "..("0x%08X"):format(base & 0xFFFFFFFF).."\n";
         log = log.."Value: "..baset.." ("..basex..")\n\n";
@@ -716,22 +780,47 @@ function Main()
         end
         if not xpFound then log = log.."  有効なオフセットなし\n"; end
 
+        log = log.."\n--- プラチケ ---\n";
+        local ptFound = false;
+        for _, cond in ipairs(platTicketConds) do
+            for _, offs in ipairs(platTicketOffsets) do
+                gg.clearResults();
+                local searchOk = pcall(function()
+                    ns.searchValues(cond, base, offs, 999);
+                end);
+                local count = gg.getResultsCount();
+                if searchOk and count >= 2 then
+                    local res = gg.getResults(2);
+                    local decOk, decVal = pcall(function() return ns.decrypt(res); end);
+                    if decOk and type(decVal) == "number" then
+                        log = log.."  cond="..tostring(cond).." "..hexStr(offs)..": "..count.."件, val="..decVal;
+                        if decVal >= 0 and decVal <= 999 then
+                            log = log.." [OK]";
+                            ptFound = true;
+                        end
+                        log = log.."\n";
+                    end
+                end
+            end
+        end
+        if not ptFound then log = log.."  有効な組み合わせなし\n"; end
+
         gg.alert(log);
     end
 
     -- 診断モード (キャラ解放)
-    if mp[7] then
+    if mp[9] then
         diagnoseChars();
     end
 
-    if mp[8] then
+    if mp[10] then
         gg.clearResults();
         gg.setVisible(true);
         os.exit();
     end
 end
 
-gg.toast("Nyanko_Script v3.2 起動成功！");
+gg.toast("Nyanko_Script v3.3 起動成功！");
 gg.setVisible(true);
 while true do
     if gg.isVisible() then
