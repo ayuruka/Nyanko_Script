@@ -159,18 +159,44 @@ local function fuzzySearchPlatTicket(targetVal)
     end
 
     local resultCount = gg.getResultsCount();
-    gg.toast("候補: "..resultCount.."件");
+
+    if resultCount <= 3 then
+        -- すでに少ない場合はそのまま書き込みへ
+        gg.toast("候補: "..resultCount.."件 — 絞り込み不要");
+    else
+        gg.alert(
+            "候補が "..resultCount.." 件見つかりました。\n\n"..
+            "ここからゲーム内でプラチケの枚数を\n変化させて絞り込みます。\n\n"..
+            "この後の手順:\n"..
+            "① ゲームに戻ってプラチケを1枚使う\n"..
+            "② GGアイコンからスクリプトに戻る\n"..
+            "③ 「1枚使った」を選ぶ\n"..
+            "④ 候補が3件以下になるまで繰り返し",
+            "OK — ゲームに戻ります"
+        );
+    end
 
     -- ステップ3: 絞り込みループ（最大5回）
     for round = 1, 5 do
         if resultCount <= 3 then break; end
+
+        -- ゲームに戻ってプラチケを使う/入手する時間を与える
+        gg.alert(
+            "【絞り込み "..round.."/5】候補: "..resultCount.."件\n\n"..
+            "① このダイアログを閉じる\n"..
+            "② ゲームに戻る\n"..
+            "③ プラチケを1枚使う or 1枚入手する\n"..
+            "④ GGアイコンをタップしてスクリプトに戻る\n\n"..
+            "準備ができたら「OK」を押してください",
+            "OK"
+        );
 
         local action = gg.multiChoice({
             "プラチケを1枚使った（-1した）",
             "プラチケを1枚入手した（+1した）",
             "他の数だけ変化させた",
             "キャンセル"
-        }, nil, "絞り込み "..round.."/5 (残り候補: "..resultCount.."件)");
+        }, nil, "何をしましたか？ (候補: "..resultCount.."件)");
 
         if not action then return false; end
         if action[4] then return false; end
