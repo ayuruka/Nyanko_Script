@@ -1,4 +1,4 @@
---[[Nyanko_Script v3.4 (GitHub only - No auth server)]]
+--[[Nyanko_Script v3.5 (GitHub only - No auth server)]]
 local REPO = "https://github.com/ayuruka/Nyanko_Script/raw/refs/heads/main/funcs/";
 
 local function fetch(name)
@@ -60,8 +60,7 @@ local xpOffsets = {0x54, 0x200, 0x100, 0x150, 0x250, 0x300, 0x50, 0x0, -0x50, -0
 local toushiOffsets = {-0x128, -0x200, -0x100, -0x150, -0x180, -0x250, -0x300, 0x0, -0x50, -0x80, 0x50, 0x100, 0x150};
 local toushiConds = {1, 3, 5, 6, "1:1", "2:1", "3:1"};
 -- プラチナチケット（本物）: 広範囲cond + 平文DWORD両方試行
-local platTicketConds = {1, 2, 3, 4, 5, 6, 7, 8, "1:1", "2:1", "3:1", "4:1", "1:2", "2:2"};
-local platTicketOffsets = {-0x128, -0x200, -0x300, -0x100, -0x150, -0x180, -0x250, -0x280, -0x350, -0x400, -0x80, -0x50, 0x0, 0x54, 0x50, 0x100, 0x150, 0x200, 0x250, 0x300};
+-- platTicketConds/platTicketOffsets は削除 — v3.5からファジー検索方式に変更
 
 local function hexStr(val)
     if val < 0 then
@@ -127,69 +126,132 @@ local function trySearchToushi(maxVal)
     return nil, nil, nil, nil;
 end
 
--- プラチナチケット検索（本物）
--- 方法1: XOR暗号化検索（広範囲cond試行）
--- 方法2: 平文DWORD検索（プラチケは暗号化されていない可能性）
-local function trySearchPlatTicket(maxVal, knownCount)
-    maxVal = maxVal or 99;
+-- プラチナチケット検索（ファジー検索方式）
+-- プラチケはbaseから遠い場所に保存されているため、
+-- ベースアドレスからのオフセット検索では見つからない。
+-- 値の変化を追跡して特定する（GGフォーラム推奨手法）。
+local function fuzzySearchPlatTicket(targetVal)
+    targetVal = targetVal or 99;
 
-    -- 方法1: XOR暗号化検索（ns.searchValues）
-    for _, cond in ipairs(platTicketConds) do
-        for _, offs in ipairs(platTicketOffsets) do
-            gg.clearResults();
-            local searchOk = pcall(function()
-                ns.searchValues(cond, base, offs, maxVal);
+    -- ステップ1: 現在の枚数を聞く
+    local input1 = gg.prompt(
+        {"現在のプラチナチケット枚数を入力してください\n（ゲーム画面で確認）:"},
+        {0}, {"number"}
+    );
+    if not input1 then return false; end
+    local curCount = tonumber(input1[1]);
+    if not curCount or curCount < 0 then
+        gg.toast("無効な値です");
+        return false;
+    end
+
+    -- ステップ2: 全メモリ領域でDWORD検索
+    gg.clearResults();
+    -- C_BSS + C_ALLOC + C_DATA + C_HEAP = 16+4+8+2 = 30
+    gg.setRanges(30);
+    gg.toast("プラチケ検索中... (値: "..curCount..")");
+    local searchOk = pcall(function()
+        gg.searchNumber(tostring(curCount), gg.TYPE_DWORD, false, gg.SIGN_EQUAL);
+    end);
+    if not searchOk or gg.getResultsCount() == 0 then
+        gg.alert("値 "..curCount.." が見つかりませんでした。\n枚数が正しいか確認してください。");
+        return false;
+    end
+
+    local resultCount = gg.getResultsCount();
+    gg.toast("候補: "..resultCount.."件");
+
+    -- ステップ3: 絞り込みループ（最大5回）
+    for round = 1, 5 do
+        if resultCount <= 3 then break; end
+
+        local action = gg.multiChoice({
+            "プラチケを1枚使った（-1した）",
+            "プラチケを1枚入手した（+1した）",
+            "他の数だけ変化させた",
+            "キャンセル"
+        }, nil, "絞り込み "..round.."/5 (残り候補: "..resultCount.."件)");
+
+        if not action then return false; end
+        if action[4] then return false; end
+
+        local newCount;
+        if action[1] then
+            newCount = curCount - 1;
+        elseif action[2] then
+            newCount = curCount + 1;
+        elseif action[3] then
+            local inp = gg.prompt(
+                {"変化後の枚数を入力:"},
+                {curCount}, {"number"}
+            );
+            if not inp then return false; end
+            newCount = tonumber(inp[1]);
+            if not newCount then
+                gg.toast("無効な値です");
+                return false;
+            end
+        end
+
+        if newCount == curCount then
+            gg.toast("値が変わっていません。ゲーム内でプラチケの枚数を変えてから操作してください。");
+        else
+            -- refineNumberで絞り込み
+            gg.toast("絞り込み中... (新しい値: "..newCount..")");
+            local refineOk = pcall(function()
+                gg.refineNumber(tostring(newCount), gg.TYPE_DWORD, false, gg.SIGN_EQUAL);
             end);
-            if searchOk and gg.getResultsCount() >= 2 then
-                local res = gg.getResults(2);
-                local decOk, decVal = pcall(function() return ns.decrypt(res); end);
-                if decOk and type(decVal) == "number" and decVal >= 0 and decVal <= maxVal then
-                    -- ネコ缶/XP/党勢力と同じアドレスでないか確認
-                    local catRes = trySearchCatcan(58999);
-                    local xpRes = trySearchXP(999999999);
-                    local isDup = false;
-                    if catRes and res[1].address == catRes[1].address then isDup = true; end
-                    if xpRes and res[1].address == xpRes[1].address then isDup = true; end
-                    if not isDup then
-                        return res, offs, decVal, cond, "XOR";
-                    end
+            if refineOk then
+                resultCount = gg.getResultsCount();
+                curCount = newCount;
+                gg.toast("候補: "..resultCount.."件に絞り込みました");
+                if resultCount == 0 then
+                    gg.alert("候補が0件になりました。\n値が正しくない可能性があります。\nもう一度最初からやり直してください。");
+                    return false;
                 end
+            else
+                gg.toast("絞り込みに失敗しました");
+                return false;
             end
         end
     end
 
-    -- 方法2: 平文DWORD検索（プラチケが暗号化されていない場合）
-    -- ユーザーの現在のプラチケ枚数が必要
-    if knownCount and knownCount >= 0 then
-        local regionFlags = {
-            {flag = 16, name = "C_BSS"},
-            {flag = 4,  name = "C_ALLOC"},
-            {flag = 8,  name = "C_DATA"},
-        };
-        for _, rInfo in ipairs(regionFlags) do
-            gg.clearResults();
-            gg.setRanges(rInfo.flag);
-            local searchOk = pcall(function()
-                gg.searchNumber(tostring(knownCount), gg.TYPE_DWORD, false, gg.SIGN_EQUAL);
-            end);
-            if searchOk and gg.getResultsCount() > 0 then
-                local count = math.min(gg.getResultsCount(), 100);
-                local results = gg.getResults(count);
-                -- base付近のアドレスを優先（ゲームデータはbase周辺にある）
-                for _, hit in ipairs(results) do
-                    local dist = math.abs(hit.address - base);
-                    if dist < 0x800000 then
-                        -- base付近で見つかった → プラチケ候補
-                        local res = {hit, hit}; -- saveValuesは2要素必要だが平文なので直接書き込み
-                        return {hit}, nil, knownCount, nil, "DWORD("..rInfo.name..")";
-                    end
-                end
-            end
-            gg.clearResults();
-        end
+    -- ステップ4: 候補が残っている → 書き込み
+    resultCount = gg.getResultsCount();
+    if resultCount == 0 then
+        gg.alert("プラチケのアドレスが見つかりませんでした。");
+        return false;
     end
 
-    return nil, nil, nil, nil, nil;
+    local results = gg.getResults(math.min(resultCount, 10));
+
+    -- 確認ダイアログ
+    local addrList = "";
+    for i, r in ipairs(results) do
+        addrList = addrList..i..". "..("0x%08X"):format(r.address & 0xFFFFFFFF).." = "..r.value.."\n";
+    end
+
+    local confirm = gg.alert(
+        "候補が "..resultCount.." 件見つかりました。\n\n"..addrList.."\n"..
+        "これらを "..targetVal.." に変更しますか？\n\n"..
+        "※候補が多い場合は「いいえ」で\n　絞り込みをやり直してください",
+        "はい", "いいえ"
+    );
+    if confirm ~= 1 then return false; end
+
+    -- 書き込み
+    local writeTab = {};
+    for _, r in ipairs(results) do
+        writeTab[#writeTab + 1] = {address = r.address, flags = gg.TYPE_DWORD, value = targetVal};
+    end
+    local writeOk, writeErr = pcall(function() gg.setValues(writeTab); end);
+    if writeOk then
+        gg.toast("プラチケ: "..curCount.." → "..targetVal.." ("..resultCount.."件書き換え)");
+        return true;
+    else
+        gg.toast("書き込みエラー: "..tostring(writeErr));
+        return false;
+    end
 end
 
 --[[全キャラ解放]]
@@ -674,13 +736,13 @@ function Main()
         "XP (カスタム値)",             -- mp[4]
         "党勢力 (99に変更)",           -- mp[5]
         "党勢力 (カスタム値)",         -- mp[6]
-        "プラチケ (99枚に変更)",       -- mp[7]
-        "プラチケ (カスタム値)",       -- mp[8]
+        "プラチケ (99枚) ※対話式検索",  -- mp[7]
+        "プラチケ (カスタム値) ※対話式", -- mp[8]
         "全キャラ解放",                -- mp[9]
         "診断モード (ネコ缶/XP/党勢力/プラチケ)", -- mp[10]
         "診断モード (キャラ解放)",     -- mp[11]
         "終了"                         -- mp[12]
-    }, nil, "にゃんこ大戦争 v3.4");
+    }, nil, "にゃんこ大戦争 v3.5");
     if not mp then return false; end
 
     if mp[1] then
@@ -795,94 +857,23 @@ function Main()
         end
     end
 
-    -- プラチケ (99枚に変更)
+    -- プラチケ (99枚に変更) — ファジー検索
     if mp[7] then
-        gg.toast("プラチナチケットを検索中...");
-        -- まずXOR暗号化検索（knownCount不要）
-        local res, offs, curVal, cond, method = trySearchPlatTicket(99, nil);
-        if res and method == "XOR" then
-            local saveOk, saveErr = pcall(function() ns.saveValues(99, res); end);
-            if saveOk then
-                gg.toast("プラチケ: "..curVal.." → 99 (cond="..tostring(cond)..", "..method..")");
-            else
-                gg.toast("書き込みエラー: "..tostring(saveErr));
-            end
-        else
-            -- XORで見つからない → ユーザーに現在の枚数を聞いて平文検索
-            local input = gg.prompt(
-                {"XOR暗号化では見つかりませんでした。\n平文検索を試します。\n\n現在のプラチケ枚数を入力してください:"},
-                {0}, {"number"}
-            );
-            if input then
-                local curCount = tonumber(input[1]);
-                if curCount and curCount >= 0 then
-                    local res2, offs2, curVal2, cond2, method2 = trySearchPlatTicket(99, curCount);
-                    if res2 and method2 then
-                        -- 平文で見つかった → 直接書き込み
-                        local writeTab = {};
-                        for _, r in ipairs(res2) do
-                            writeTab[#writeTab + 1] = {address = r.address, flags = gg.TYPE_DWORD, value = 99};
-                        end
-                        local writeOk, writeErr = pcall(function() gg.setValues(writeTab); end);
-                        if writeOk then
-                            gg.toast("プラチケ: "..curCount.." → 99 ("..method2..")");
-                        else
-                            gg.toast("書き込みエラー: "..tostring(writeErr));
-                        end
-                    else
-                        gg.alert("プラチナチケットが見つかりません。\n\n以下を確認してください:\n"..
-                            "・にゃんこ大戦争のホーム画面で実行\n"..
-                            "・入力した枚数が正しいか確認\n"..
-                            "・ゲームを再起動して再試行\n\n"..
-                            "※プラチケの保存形式が不明なため\n　XOR暗号化+平文の両方を\n　試しましたが見つかりませんでした");
-                    end
-                end
-            end
-        end
+        fuzzySearchPlatTicket(99);
     end
 
-    -- プラチケ (カスタム値)
+    -- プラチケ (カスタム値) — ファジー検索
     if mp[8] then
         local input = gg.prompt(
-            {"プラチケの設定値を入力 (0~99):", "現在のプラチケ枚数 (平文検索用):"},
-            {99, 0}, {"number", "number"}
+            {"プラチケの設定値を入力 (0~999):"},
+            {99}, {"number"}
         );
         if input then
             local targetVal = tonumber(input[1]);
-            local curCount = tonumber(input[2]);
-            if targetVal and targetVal >= 0 and targetVal <= 99 then
-                gg.toast("プラチナチケットを検索中...");
-                -- まずXOR検索
-                local res, offs, curVal, cond, method = trySearchPlatTicket(99, nil);
-                if res and method == "XOR" then
-                    local saveOk, saveErr = pcall(function() ns.saveValues(targetVal, res); end);
-                    if saveOk then
-                        gg.toast("プラチケ: "..curVal.." → "..targetVal.." ("..method..")");
-                    else
-                        gg.toast("書き込みエラー: "..tostring(saveErr));
-                    end
-                elseif curCount and curCount >= 0 then
-                    -- 平文検索
-                    local res2, offs2, curVal2, cond2, method2 = trySearchPlatTicket(99, curCount);
-                    if res2 and method2 then
-                        local writeTab = {};
-                        for _, r in ipairs(res2) do
-                            writeTab[#writeTab + 1] = {address = r.address, flags = gg.TYPE_DWORD, value = targetVal};
-                        end
-                        local writeOk, writeErr = pcall(function() gg.setValues(writeTab); end);
-                        if writeOk then
-                            gg.toast("プラチケ: "..curCount.." → "..targetVal.." ("..method2..")");
-                        else
-                            gg.toast("書き込みエラー: "..tostring(writeErr));
-                        end
-                    else
-                        gg.alert("プラチナチケットが見つかりません");
-                    end
-                else
-                    gg.alert("プラチナチケットが見つかりません\n現在の枚数を正しく入力してください");
-                end
+            if targetVal and targetVal >= 0 and targetVal <= 999 then
+                fuzzySearchPlatTicket(targetVal);
             else
-                gg.toast("無効な値です (0~99)");
+                gg.toast("無効な値です (0~999)");
             end
         end
     end
@@ -969,33 +960,10 @@ function Main()
         end
         if not tsFound then log = log.."  有効な組み合わせなし\n"; end
 
-        log = log.."\n--- プラチケ (XOR暗号化) ---\n";
-        local ptFound = false;
-        for _, cond in ipairs(platTicketConds) do
-            local condHits = 0;
-            for _, offs in ipairs(platTicketOffsets) do
-                gg.clearResults();
-                local searchOk = pcall(function()
-                    ns.searchValues(cond, base, offs, 99);
-                end);
-                local count = gg.getResultsCount();
-                if searchOk and count >= 2 then
-                    local res = gg.getResults(2);
-                    local decOk, decVal = pcall(function() return ns.decrypt(res); end);
-                    if decOk and type(decVal) == "number" then
-                        log = log.."  cond="..tostring(cond).." "..hexStr(offs)..": "..count.."件, val="..decVal;
-                        if decVal >= 0 and decVal <= 99 then
-                            log = log.." [OK]";
-                            ptFound = true;
-                        end
-                        log = log.."\n";
-                        condHits = condHits + 1;
-                        if condHits >= 3 then break; end
-                    end
-                end
-            end
-        end
-        if not ptFound then log = log.."  XOR暗号化では見つかりません\n  (平文DWORDの可能性あり)\n"; end
+        log = log.."\n--- プラチケ (ファジー検索方式) ---\n";
+        log = log.."  プラチケはbaseから離れた場所に保存されています\n";
+        log = log.."  メニューから対話式検索で特定してください\n";
+        log = log.."  手順: 枚数入力→1枚使う→絞り込み→書き込み\n";
 
         gg.alert(log);
     end
@@ -1012,7 +980,7 @@ function Main()
     end
 end
 
-gg.toast("Nyanko_Script v3.4 起動成功！");
+gg.toast("Nyanko_Script v3.5 起動成功！");
 gg.setVisible(true);
 while true do
     if gg.isVisible() then
