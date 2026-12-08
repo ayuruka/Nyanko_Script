@@ -254,13 +254,13 @@ local function findCharData()
             gg.searchNumber("1;1;1;1;1;1;1;1;1::40", gg.TYPE_DWORD);
         end);
         if searchOk and gg.getResultsCount() > 0 then
-            local count = math.min(gg.getResultsCount(), 200);
+            local count = math.min(gg.getResultsCount(), 50);
             local results = gg.getResults(count);
             for _, hit in ipairs(results) do
                 local addr = hit.address;
-                -- 広範囲（200スロット）を読んで検証
+                -- 50スロット読んで検証（軽量）
                 local check = {};
-                for i = -10, 189 do
+                for i = 0, 49 do
                     check[#check + 1] = {address = addr + i * 4, flags = gg.TYPE_DWORD};
                 end
                 local readOk, vals = pcall(function() return gg.getValues(check); end);
@@ -271,23 +271,22 @@ local function findCharData()
                         if v.value == 1 then o1 = o1 + 1; end
                         if v.value == 0 then z0 = z0 + 1; end
                     end
-                    -- キャラデータ: 200スロット中100以上が0/1、十分な混在
-                    if v01 >= 100 and o1 >= 5 and z0 >= 5 then
-                        -- 配列先頭を探す
+                    -- キャラデータ: 50スロット中35以上が0/1、混在あり
+                    if v01 >= 35 and o1 >= 3 and z0 >= 3 then
+                        -- 配列先頭を探す（最大200スロット遡る）
                         local startAddr = addr;
-                        for back = 1, 500 do
+                        for back = 1, 200 do
                             local pc = {{address = addr - back * 4, flags = gg.TYPE_DWORD}};
                             local pOk, pVals = pcall(function() return gg.getValues(pc); end);
                             if pOk and pVals and (pVals[1].value == 0 or pVals[1].value == 1) then
                                 startAddr = addr - back * 4;
                             else
-                                startAddr = addr - (back - 1) * 4;
                                 break;
                             end
                         end
-                        -- 配列の長さを計測
+                        -- 配列の長さを計測（最大800）
                         local arrayLen = 0;
-                        for fwd = 0, 1500 do
+                        for fwd = 0, 800 do
                             local fc = {{address = startAddr + fwd * 4, flags = gg.TYPE_DWORD}};
                             local fOk, fVals = pcall(function() return gg.getValues(fc); end);
                             if fOk and fVals and (fVals[1].value == 0 or fVals[1].value == 1) then
@@ -296,14 +295,14 @@ local function findCharData()
                                 break;
                             end
                         end
-                        -- 重複チェック（近いアドレスはスキップ）
+                        -- 重複チェック
                         local isDup = false;
                         for _, c in ipairs(candidates) do
                             if math.abs(startAddr - c.addr) < 400 then
                                 isDup = true; break;
                             end
                         end
-                        if not isDup and arrayLen >= 30 then
+                        if not isDup and arrayLen >= 20 and #candidates < 10 then
                             -- 先頭20個の値をサンプル
                             local sample = {};
                             for i = 0, 19 do
