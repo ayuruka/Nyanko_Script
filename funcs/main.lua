@@ -161,35 +161,26 @@ local function fuzzySearchPlatTicket(targetVal)
     local resultCount = gg.getResultsCount();
 
     if resultCount <= 3 then
-        -- すでに少ない場合はそのまま書き込みへ
         gg.toast("候補: "..resultCount.."件 — 絞り込み不要");
     else
-        gg.alert(
-            "候補が "..resultCount.." 件見つかりました。\n\n"..
-            "ここからゲーム内でプラチケの枚数を\n変化させて絞り込みます。\n\n"..
-            "この後の手順:\n"..
-            "① ゲームに戻ってプラチケを1枚使う\n"..
-            "② GGアイコンからスクリプトに戻る\n"..
-            "③ 「1枚使った」を選ぶ\n"..
-            "④ 候補が3件以下になるまで繰り返し",
-            "OK — ゲームに戻ります"
-        );
+        gg.toast("候補: "..resultCount.."件");
     end
 
     -- ステップ3: 絞り込みループ（最大5回）
     for round = 1, 5 do
         if resultCount <= 3 then break; end
 
-        -- ゲームに戻ってプラチケを使う/入手する時間を与える
-        gg.alert(
-            "【絞り込み "..round.."/5】候補: "..resultCount.."件\n\n"..
-            "① このダイアログを閉じる\n"..
-            "② ゲームに戻る\n"..
-            "③ プラチケを1枚使う or 1枚入手する\n"..
-            "④ GGアイコンをタップしてスクリプトに戻る\n\n"..
-            "準備ができたら「OK」を押してください",
-            "OK"
-        );
+        -- ゲームに戻ってプラチケを使う時間を確保
+        -- GGを非表示にしてゲームに戻らせる → GGアイコンタップで再開
+        gg.toast("【"..round.."/5】ゲームに戻ってプラチケを1枚使ってください。終わったらGGアイコンをタップ！");
+        gg.setVisible(true);
+        while true do
+            if gg.isVisible(false) then
+                gg.setVisible(false);
+                break;
+            end
+            gg.sleep(200);
+        end
 
         local action = gg.multiChoice({
             "プラチケを1枚使った（-1した）",
