@@ -1,4 +1,4 @@
---[[Nyanko_Script v3.6 (GitHub only - No auth server)]]
+--[[Nyanko_Script v3.7 (GitHub only - No auth server)]]
 local REPO = "https://github.com/ayuruka/Nyanko_Script/raw/refs/heads/main/funcs/";
 
 local function fetch(name)
@@ -127,13 +127,134 @@ local function trySearchToushi(maxVal)
 end
 
 -- プラチナチケット検索（ファジー検索方式）
+-- 絞り込みの途中状態（nil = 実行中ではない）
+-- 関数の中で待つと即座に次へ進んでしまうため、一度Main()を抜けて
+-- 次にGGアイコンがタップされたときに続きから再開する方式にしている。
+local platState = nil;
+
+local function platShowGuide(round)
+    gg.alert(
+        "【"..round.."/5】\n\n"..
+        "① OKを押すとGGが閉じます\n"..
+        "② ゲームでプラチケを1枚使う（ガチャを回す）\n"..
+        "③ 使い終わったらGGアイコンをタップ\n\n"..
+        "→ タップすると続きから再開します"
+    );
+end
+
+local function platFinish(st)
+    platState = nil;
+    local resultCount = gg.getResultsCount();
+    if resultCount == 0 then
+        gg.alert("プラチケのアドレスが見つかりませんでした。");
+        return false;
+    end
+
+    local results = gg.getResults(math.min(resultCount, 10));
+    local addrList = "";
+    for i, r in ipairs(results) do
+        addrList = addrList..i..". "..("0x%08X"):format(r.address & 0xFFFFFFFF).." = "..r.value.."\n";
+    end
+
+    local confirm = gg.alert(
+        "候補が "..resultCount.." 件見つかりました。\n\n"..addrList.."\n"..
+        "これらを "..st.target.." に変更しますか？\n\n"..
+        "※候補が多い場合は「いいえ」で\n　最初からやり直してください",
+        "はい", "いいえ"
+    );
+    if confirm ~= 1 then return false; end
+
+    local writeTab = {};
+    for _, r in ipairs(results) do
+        writeTab[#writeTab + 1] = {address = r.address, flags = gg.TYPE_DWORD, value = st.target};
+    end
+    local writeOk, writeErr = pcall(function() gg.setValues(writeTab); end);
+    if writeOk then
+        gg.toast("プラチケ: "..st.cur.." → "..st.target.." ("..#writeTab.."件書き換え)");
+        return true;
+    else
+        gg.toast("書き込みエラー: "..tostring(writeErr));
+        return false;
+    end
+end
+
+-- GGアイコンがタップされたときに呼ばれる（絞り込みの続き）
+local function platContinue()
+    local st = platState;
+    local resultCount = gg.getResultsCount();
+
+    local action = gg.choice({
+        "プラチケを1枚使った（-1した）",
+        "プラチケを1枚入手した（+1した）",
+        "他の数だけ変化させた（枚数を入力）",
+        "まだ使っていない（もう一度待つ）",
+        "プラチケ検索をやめる"
+    }, nil, "【"..st.round.."/5】何をしましたか？ (候補: "..resultCount.."件)");
+
+    if action == nil or action == 4 then
+        platShowGuide(st.round);
+        return;
+    end
+    if action == 5 then
+        platState = nil;
+        gg.clearResults();
+        gg.toast("プラチケ検索を中止しました");
+        return;
+    end
+
+    local newCount;
+    if action == 1 then
+        newCount = st.cur - 1;
+    elseif action == 2 then
+        newCount = st.cur + 1;
+    else
+        local inp = gg.prompt({"変化後の枚数を入力:"}, {st.cur}, {"number"});
+        newCount = inp and tonumber(inp[1]);
+        if not newCount then
+            gg.toast("無効な値です");
+            platShowGuide(st.round);
+            return;
+        end
+    end
+
+    if newCount == st.cur then
+        gg.toast("値が変わっていません");
+        platShowGuide(st.round);
+        return;
+    end
+
+    local refineOk = pcall(function()
+        gg.refineNumber(tostring(newCount), gg.TYPE_DWORD, false, gg.SIGN_EQUAL);
+    end);
+    if not refineOk then
+        platState = nil;
+        gg.alert("絞り込みに失敗しました。最初からやり直してください。");
+        return;
+    end
+
+    st.cur = newCount;
+    resultCount = gg.getResultsCount();
+    if resultCount == 0 then
+        platState = nil;
+        gg.alert("候補が0件になりました。\n入力した枚数が正しいか確認して、最初からやり直してください。");
+        return;
+    end
+
+    if resultCount <= 3 or st.round >= 5 then
+        platFinish(st);
+        return;
+    end
+
+    st.round = st.round + 1;
+    gg.toast("候補: "..resultCount.."件に絞り込みました");
+    platShowGuide(st.round);
+end
+
 -- プラチケはbaseから遠い場所に保存されているため、
--- ベースアドレスからのオフセット検索では見つからない。
 -- 値の変化を追跡して特定する（GGフォーラム推奨手法）。
 local function fuzzySearchPlatTicket(targetVal)
     targetVal = targetVal or 99;
 
-    -- ステップ1: 現在の枚数を聞く
     local input1 = gg.prompt(
         {"現在のプラチナチケット枚数を入力してください\n（ゲーム画面で確認）:"},
         {0}, {"number"}
@@ -145,10 +266,8 @@ local function fuzzySearchPlatTicket(targetVal)
         return false;
     end
 
-    -- ステップ2: 全メモリ領域でDWORD検索
     gg.clearResults();
-    -- C_BSS + C_ALLOC + C_DATA + C_HEAP = 16+4+8+2 = 30
-    gg.setRanges(30);
+    gg.setRanges(30);  -- C_BSS + C_ALLOC + C_DATA + C_HEAP
     gg.toast("プラチケ検索中... (値: "..curCount..")");
     local searchOk = pcall(function()
         gg.searchNumber(tostring(curCount), gg.TYPE_DWORD, false, gg.SIGN_EQUAL);
@@ -158,121 +277,15 @@ local function fuzzySearchPlatTicket(targetVal)
         return false;
     end
 
-    local resultCount = gg.getResultsCount();
-
-    if resultCount <= 3 then
-        gg.toast("候補: "..resultCount.."件 — 絞り込み不要");
-    else
-        gg.toast("候補: "..resultCount.."件");
+    local st = {target = targetVal, cur = curCount, round = 1};
+    if gg.getResultsCount() <= 3 then
+        return platFinish(st);
     end
 
-    -- ステップ3: 絞り込みループ（最大5回）
-    for round = 1, 5 do
-        if resultCount <= 3 then break; end
-
-        -- ゲームに戻ってプラチケを使う時間を確保
-        -- OK → GGを隠す → ユーザーがGGアイコンをタップするまで待機
-        gg.alert(
-            "【"..round.."/5】\n\n"..
-            "① OKを押すとGGが隠れます\n"..
-            "② ゲームでプラチケを1枚使う（ガチャを回す）\n"..
-            "③ 終わったらGGアイコンをタップ\n\n"..
-            "※GGアイコンをタップするまでずっと待ちます"
-        );
-        gg.setVisible(false);
-        gg.sleep(500);
-        while not gg.isVisible() do
-            gg.sleep(300);
-        end
-        gg.setVisible(false);
-
-        local action = gg.multiChoice({
-            "プラチケを1枚使った（-1した）",
-            "プラチケを1枚入手した（+1した）",
-            "他の数だけ変化させた",
-            "キャンセル"
-        }, nil, "何をしましたか？ (候補: "..resultCount.."件)");
-
-        if not action then return false; end
-        if action[4] then return false; end
-
-        local newCount;
-        if action[1] then
-            newCount = curCount - 1;
-        elseif action[2] then
-            newCount = curCount + 1;
-        elseif action[3] then
-            local inp = gg.prompt(
-                {"変化後の枚数を入力:"},
-                {curCount}, {"number"}
-            );
-            if not inp then return false; end
-            newCount = tonumber(inp[1]);
-            if not newCount then
-                gg.toast("無効な値です");
-                return false;
-            end
-        end
-
-        if newCount == curCount then
-            gg.toast("値が変わっていません。ゲーム内でプラチケの枚数を変えてから操作してください。");
-        else
-            -- refineNumberで絞り込み
-            gg.toast("絞り込み中... (新しい値: "..newCount..")");
-            local refineOk = pcall(function()
-                gg.refineNumber(tostring(newCount), gg.TYPE_DWORD, false, gg.SIGN_EQUAL);
-            end);
-            if refineOk then
-                resultCount = gg.getResultsCount();
-                curCount = newCount;
-                gg.toast("候補: "..resultCount.."件に絞り込みました");
-                if resultCount == 0 then
-                    gg.alert("候補が0件になりました。\n値が正しくない可能性があります。\nもう一度最初からやり直してください。");
-                    return false;
-                end
-            else
-                gg.toast("絞り込みに失敗しました");
-                return false;
-            end
-        end
-    end
-
-    -- ステップ4: 候補が残っている → 書き込み
-    resultCount = gg.getResultsCount();
-    if resultCount == 0 then
-        gg.alert("プラチケのアドレスが見つかりませんでした。");
-        return false;
-    end
-
-    local results = gg.getResults(math.min(resultCount, 10));
-
-    -- 確認ダイアログ
-    local addrList = "";
-    for i, r in ipairs(results) do
-        addrList = addrList..i..". "..("0x%08X"):format(r.address & 0xFFFFFFFF).." = "..r.value.."\n";
-    end
-
-    local confirm = gg.alert(
-        "候補が "..resultCount.." 件見つかりました。\n\n"..addrList.."\n"..
-        "これらを "..targetVal.." に変更しますか？\n\n"..
-        "※候補が多い場合は「いいえ」で\n　絞り込みをやり直してください",
-        "はい", "いいえ"
-    );
-    if confirm ~= 1 then return false; end
-
-    -- 書き込み
-    local writeTab = {};
-    for _, r in ipairs(results) do
-        writeTab[#writeTab + 1] = {address = r.address, flags = gg.TYPE_DWORD, value = targetVal};
-    end
-    local writeOk, writeErr = pcall(function() gg.setValues(writeTab); end);
-    if writeOk then
-        gg.toast("プラチケ: "..curCount.." → "..targetVal.." ("..resultCount.."件書き換え)");
-        return true;
-    else
-        gg.toast("書き込みエラー: "..tostring(writeErr));
-        return false;
-    end
+    platState = st;
+    gg.toast("候補: "..gg.getResultsCount().."件");
+    platShowGuide(1);
+    return true;
 end
 
 --[[全キャラ解放]]
@@ -750,6 +763,12 @@ end
 
 --[[メニュー]]
 function Main()
+    -- プラチケ絞り込みの途中なら続きから再開
+    if platState then
+        platContinue();
+        return;
+    end
+
     local mp = gg.multiChoice({
         "ネコ缶 (58000に変更)",       -- mp[1]
         "XP (2億に変更)",              -- mp[2]
@@ -763,7 +782,7 @@ function Main()
         "診断モード (ネコ缶/XP/党勢力/プラチケ)", -- mp[10]
         "診断モード (キャラ解放)",     -- mp[11]
         "終了"                         -- mp[12]
-    }, nil, "にゃんこ大戦争 v3.6");
+    }, nil, "にゃんこ大戦争 v3.7");
     if not mp then return false; end
 
     if mp[1] then
@@ -1001,7 +1020,7 @@ function Main()
     end
 end
 
-gg.toast("Nyanko_Script v3.6 起動成功！");
+gg.toast("Nyanko_Script v3.7 起動成功！");
 gg.setVisible(true);
 while true do
     if gg.isVisible() then
