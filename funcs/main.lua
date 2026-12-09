@@ -1,4 +1,4 @@
---[[Nyanko_Script v3.5 (GitHub only - No auth server)]]
+--[[Nyanko_Script v3.6 (GitHub only - No auth server)]]
 local REPO = "https://github.com/ayuruka/Nyanko_Script/raw/refs/heads/main/funcs/";
 
 local function fetch(name)
@@ -171,16 +171,20 @@ local function fuzzySearchPlatTicket(targetVal)
         if resultCount <= 3 then break; end
 
         -- ゲームに戻ってプラチケを使う時間を確保
-        -- GGを非表示にしてゲームに戻らせる → GGアイコンタップで再開
-        gg.toast("【"..round.."/5】ゲームに戻ってプラチケを1枚使ってください。終わったらGGアイコンをタップ！");
-        gg.setVisible(true);
-        while true do
-            if gg.isVisible(false) then
-                gg.setVisible(false);
-                break;
-            end
-            gg.sleep(200);
+        -- OK → GGを隠す → ユーザーがGGアイコンをタップするまで待機
+        gg.alert(
+            "【"..round.."/5】\n\n"..
+            "① OKを押すとGGが隠れます\n"..
+            "② ゲームでプラチケを1枚使う（ガチャを回す）\n"..
+            "③ 終わったらGGアイコンをタップ\n\n"..
+            "※GGアイコンをタップするまでずっと待ちます"
+        );
+        gg.setVisible(false);
+        gg.sleep(500);
+        while not gg.isVisible() do
+            gg.sleep(300);
         end
+        gg.setVisible(false);
 
         local action = gg.multiChoice({
             "プラチケを1枚使った（-1した）",
@@ -759,7 +763,7 @@ function Main()
         "診断モード (ネコ缶/XP/党勢力/プラチケ)", -- mp[10]
         "診断モード (キャラ解放)",     -- mp[11]
         "終了"                         -- mp[12]
-    }, nil, "にゃんこ大戦争 v3.5");
+    }, nil, "にゃんこ大戦争 v3.6");
     if not mp then return false; end
 
     if mp[1] then
@@ -997,7 +1001,7 @@ function Main()
     end
 end
 
-gg.toast("Nyanko_Script v3.5 起動成功！");
+gg.toast("Nyanko_Script v3.6 起動成功！");
 gg.setVisible(true);
 while true do
     if gg.isVisible() then
